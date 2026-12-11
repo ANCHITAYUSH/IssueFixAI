@@ -4,6 +4,9 @@ from github_client import GitHubClient
 from repository_explorer import RepositoryExplorer
 from file_selector import FileSelector
 from llm_client import LLMClient
+from embedding_service import EmbeddingService
+from repository_indexer import RepositoryIndexer
+from keyword_ranker import KeywordRanker
 
 from config import (
     MAX_CONTEXT_CHARS,
@@ -16,36 +19,49 @@ from prompts import (
 )
 
 
+
 def retrieve_source_files(
     github,
     issue,
     selected_files,
-    commit_sha
+    commit_sha,
+    source_cache=None
 ):
 
-    # Store the downloaded source files.
-    source_files = []
+    # Initialize the cache when none is provided.
+    if source_cache is None:
+        source_cache = {}
 
-    # Track the combined source-code size.
+    source_files = []
     total_chars = 0
 
-    # Retrieve each validated file.
     for file in selected_files:
 
         path = file["path"]
 
-        print(f"Retrieving: {path}")
-
         try:
 
-            # Fetch the file from the same commit
-            # used during repository exploration.
-            content = github.get_file(
-                owner=issue["owner"],
-                repo=issue["repository"],
-                path=path,
-                ref=commit_sha
-            )
+            # First check whether indexing has
+            # already downloaded this source file.
+            if path in source_cache:
+
+                print(f"Cache hit: {path}")
+
+                content = source_cache[path]
+
+            else:
+
+                # A lexical result may refer to a
+                # file outside the semantic index.
+                # Download it only when necessary.
+                print(f"Downloading: {path}")
+
+                content = github.get_file(
+                    owner=issue["owner"],
+                    repo=issue["repository"],
+                    path=path,
+                    ref=commit_sha
+                )
 
         except (
             RuntimeError,
@@ -53,39 +69,27 @@ def retrieve_source_files(
             UnicodeError
         ) as error:
 
-            # If one file cannot be retrieved,
-            # continue processing the remaining files.
             print(f"Unable to retrieve {path}: {error}")
             continue
 
-        # Verify the actual downloaded file size.
-        # The earlier tree metadata is not our
-        # only size validation.
+        # Validate the individual source-file size.
         if len(content.encode("utf-8")) > MAX_FILE_SIZE:
-
-            print(f"Skipping oversized file: {path}")
             continue
 
-        # Check whether adding this file would
-        # exceed our total source context budget.
+        # Enforce the combined source context budget.
         if total_chars + len(content) > MAX_CONTEXT_CHARS:
-
-            print(f"Context budget exceeded: {path}")
             continue
 
-        # Store the path, selection explanation
-        # and complete source code.
         source_files.append({
             "path": path,
             "reason": file["reason"],
             "content": content
         })
 
-        # Update the consumed context budget.
         total_chars += len(content)
 
     print(
-        "\nTotal source context:",
+        "Total source context:",
         total_chars,
         "characters"
     )
@@ -115,6 +119,18 @@ def main():
     issue_url = input(
         "\nEnter GitHub issue URL: "
     ).strip()
+
+    # Initialize the local embedding model.
+    embeddings = EmbeddingService()
+
+    # Initialize the repository indexing service.
+    indexer = RepositoryIndexer(
+        github_client=github,
+        embedding_service=embeddings
+    )
+
+    # Reuse the existing lexical ranker.
+    keyword_ranker = KeywordRanker()
 
     # STEP 1: Validate the URL and repository visibility.
     owner, repo, _ = github.parse_issue_url(issue_url)
@@ -175,11 +191,52 @@ def main():
     # to identify relevant source files.
     print("\n[4/6] Selecting relevant files...")
 
-    selected_files = selector.select(
+    
+    # Prioritize files before indexing.
+    # For small repositories, all eligible files
+    # can be indexed within our configured budget.
+    ranked_candidates = keyword_ranker.rank(
+        issue,
+        files,
+        top_k=len(files)
+    )
+
+    print("\nBuilding repository vector index...")
+
+    # Download, chunk and embed repository source.
+    index = indexer.build_index(
+        owner=issue["owner"],
+        repo=issue["repository"],
+        files=ranked_candidates,
+        commit_sha=repository_context["commit_sha"]
+    )
+
+    print(
+        "Indexed files:",
+        index["indexed_files"]
+    )
+
+    print(
+        "Indexed chunks:",
+        len(index["chunks"])
+    )
+
+    print(
+        "Indexing latency:",
+        round(index["latency"], 2),
+        "seconds"
+    )
+
+    # Use hybrid retrieval instead of
+    # keyword-only candidate retrieval.
+    selected_files = selector.select_hybrid(
         issue=issue,
         comments=comments,
-        files=files
+        files=files,
+        index=index,
+        embedding_service=embeddings
     )
+
 
     if not selected_files:
 
@@ -204,7 +261,10 @@ def main():
         github=github,
         issue=issue,
         selected_files=selected_files,
-        commit_sha=repository_context["commit_sha"]
+        commit_sha=repository_context["commit_sha"],
+
+        # Reuse the source code retrieved during indexing.
+        source_cache=index["source_cache"]
     )
 
     if not source_files:

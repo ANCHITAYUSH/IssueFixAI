@@ -48,6 +48,43 @@ MAX_CONTEXT_CHARS = 60_000
 MAX_ISSUE_CHARS = 12_000
 MAX_COMMENT_CHARS = 8_000
 
+# -----------------------------------------
+# Semantic retrieval configuration
+# -----------------------------------------
+
+# Local sentence embedding model.
+EMBEDDING_MODEL = (
+    "sentence-transformers/all-MiniLM-L6-v2"
+)
+
+# Run the embedding model on CPU.
+EMBEDDING_DEVICE = "cpu"
+
+# Maximum files downloaded for indexing.
+# This protects our prototype from making
+# thousands of GitHub API requests.
+MAX_INDEX_FILES = 100
+
+# Maximum combined source characters to index.
+MAX_INDEX_CHARS = 500_000
+
+# Maximum approximate tokens in each chunk.
+# MiniLM has a relatively small input limit,
+# so we will use its tokenizer for chunking.
+CHUNK_TOKENS = 180
+
+# Number of overlapping tokens between chunks.
+CHUNK_OVERLAP = 30
+
+# Number of files returned by each retriever.
+RETRIEVAL_TOP_K = 20
+
+# Number of hybrid-ranked files sent to Gemini.
+HYBRID_TOP_K = 20
+
+# Reciprocal Rank Fusion constant.
+RRF_K = 60
+
 
 # Fail immediately if required configuration is missing.
 # This is preferable to discovering the problem later

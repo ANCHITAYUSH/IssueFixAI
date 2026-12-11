@@ -11,7 +11,14 @@ from prompts import (
     FILE_SELECTION_SYSTEM,
     build_file_selection_prompt
 )
+from semantic_search import SemanticSearch
 
+from hybrid_ranker import HybridRanker
+
+from config import (
+    RETRIEVAL_TOP_K,
+    HYBRID_TOP_K
+)
 
 class FileSelector:
 
@@ -200,3 +207,134 @@ class FileSelector:
             print("Using keyword-based fallback.")
 
             return self.fallback_selection(candidates)
+   
+    def select_hybrid(
+        self,
+        issue,
+        comments,
+        files,
+        index,
+        embedding_service
+    ):
+
+        # Initialize the new retrieval components.
+        semantic_search = SemanticSearch(
+            embedding_service
+        )
+
+        hybrid_ranker = HybridRanker()
+
+        # Combine the issue title and description.
+        # Include bounded comment text to capture
+        # additional debugging information.
+        comment_text = "\n".join(
+            comment["body"]
+            for comment in comments
+        )[:8000]
+
+        query = (
+            issue["title"]
+            + "\n"
+            + issue["body"][:12000]
+            + "\n"
+            + comment_text
+        )
+
+        # Stage 1: Retrieve lexical candidates.
+        lexical_results = self.ranker.rank(
+            issue,
+            files,
+            top_k=RETRIEVAL_TOP_K
+        )
+
+        # Stage 2: Retrieve semantic candidates.
+        semantic_results = semantic_search.search_files(
+            query=query,
+            index=index,
+            top_k=RETRIEVAL_TOP_K
+        )
+
+        # Stage 3: Combine both rankings.
+        candidates = hybrid_ranker.rank(
+            lexical_results=lexical_results,
+            semantic_results=semantic_results,
+            top_k=HYBRID_TOP_K
+        )
+
+        if not candidates:
+
+            raise ValueError(
+                "No hybrid retrieval candidates found"
+            )
+
+        print("\nHybrid-ranked candidates:")
+
+        for item in candidates:
+
+            print(
+                item["path"],
+                "- RRF:",
+                round(item["rrf_score"], 5)
+            )
+
+        # Stage 4: Build the existing file-selection
+        # prompt using the hybrid-ranked candidates.
+        prompt = build_file_selection_prompt(
+            issue=issue,
+            comments=comments,
+            candidate_files=candidates,
+            max_files=MAX_SELECTED_FILES
+        )
+
+        print("\nGemini is selecting relevant files...")
+
+        # Stage 5: Ask Gemini to select the final files.
+        # Our existing LLM client handles retries.
+        result = self.llm.generate(
+            prompt=prompt,
+            system_instruction=FILE_SELECTION_SYSTEM,
+            temperature=0.1,
+            max_output_tokens=2048,
+            json_mode=True
+        )
+
+        print(
+            "Selection tokens:",
+            result["total_tokens"]
+        )
+
+        print(
+            "Selection latency:",
+            round(result["latency"], 2),
+            "seconds"
+        )
+
+        try:
+
+            # Reuse the Day 2 validation method.
+            # Reject hallucinated paths and duplicates.
+            return self.validate_selection(
+                result["text"],
+                candidates
+            )
+
+        except (json.JSONDecodeError, ValueError):
+
+            print(
+                "Invalid LLM selection. "
+                "Using hybrid ranking fallback."
+            )
+
+            # Use the top hybrid-ranked files
+            # when the JSON response is malformed.
+            return [
+                {
+                    "path": item["path"],
+                    "reason": (
+                        "Hybrid retrieval fallback: "
+                        f"{item['rrf_score']:.5f}"
+                    )
+                }
+                for item in candidates[:MAX_SELECTED_FILES]
+            ]
+
