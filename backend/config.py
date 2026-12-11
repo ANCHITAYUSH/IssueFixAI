@@ -4,16 +4,57 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+# Get the absolute path of the backend directory.
+# This allows us to locate .env regardless of the
+# directory from which the application is executed.
 BASE_DIR = Path(__file__).resolve().parent
 
+
+# Load environment variables from the .env file.
 load_dotenv(BASE_DIR / ".env")
 
+
+# Gemini API credentials.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL")
+
+
+# GitHub token is optional for public repositories.
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 
+
+# Maximum number of file paths sent to Gemini
+# during the file selection stage.
+MAX_CANDIDATE_FILES = 100
+
+
+# Maximum number of source files that Gemini
+# can select for code analysis.
+MAX_SELECTED_FILES = 5
+
+
+# Maximum allowed size of an individual file in bytes.
+# This prevents downloading very large source files.
+MAX_FILE_SIZE = 30_000
+
+
+# Maximum combined source-code characters sent
+# during the final code generation stage.
+MAX_CONTEXT_CHARS = 60_000
+
+
+# Limit issue descriptions and comments to prevent
+# unnecessarily large prompts.
+MAX_ISSUE_CHARS = 12_000
+MAX_COMMENT_CHARS = 8_000
+
+
+# Fail immediately if required configuration is missing.
+# This is preferable to discovering the problem later
+# during an API request.
 if not GEMINI_API_KEY:
     raise ValueError("GEMINI_API_KEY is missing")
+
 
 if not GEMINI_MODEL:
     raise ValueError("GEMINI_MODEL is missing")
