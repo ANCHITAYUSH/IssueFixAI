@@ -85,6 +85,27 @@ HYBRID_TOP_K = 20
 # Reciprocal Rank Fusion constant.
 RRF_K = 60
 
+# -----------------------------------------
+# Structured fix configuration
+# -----------------------------------------
+
+# Maximum number of files that Gemini
+# is allowed to modify in one response.
+MAX_FIX_FILES = 5
+
+# Maximum output tokens for fix generation.
+# This is higher than file selection because
+# Gemini must return complete corrected files.
+MAX_FIX_OUTPUT_TOKENS = 8192
+
+# Number of unchanged lines displayed
+# around each modification in the Git diff.
+DIFF_CONTEXT_LINES = 3
+
+# Directory where generated fixes are saved.
+# BASE_DIR points to the backend directory.
+OUTPUT_DIR = BASE_DIR.parent / "outputs"
+
 
 # Fail immediately if required configuration is missing.
 # This is preferable to discovering the problem later

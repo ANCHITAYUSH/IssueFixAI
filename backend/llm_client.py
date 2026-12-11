@@ -29,7 +29,8 @@ class LLMClient:
         system_instruction: str,
         temperature: float = 0.2,
         max_output_tokens: int = 4096,
-        json_mode: bool = False
+        json_mode: bool = False,
+        response_schema=None
     ):
 
         # Validate the prompt before making an API call.
@@ -37,18 +38,47 @@ class LLMClient:
             raise ValueError("Prompt cannot be empty")
 
         # Configure model generation parameters.
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=temperature,
-            max_output_tokens=max_output_tokens,
+        
+        # Prepare the common generation parameters.
+        config_options = {
+            "system_instruction": system_instruction,
+            "temperature": temperature,
+            "max_output_tokens": max_output_tokens
+        }
 
-            # JSON mode requests a JSON response.
-            # Otherwise, request ordinary text.
-            response_mime_type=(
+        # Schema-based generation has priority
+        # over ordinary JSON mode.
+        if response_schema is not None:
+
+            # Request a JSON response.
+            config_options["response_mime_type"] = (
                 "application/json"
-                if json_mode
-                else "text/plain"
             )
+
+            # Provide the expected response structure.
+            # Gemini's SDK accepts Pydantic models
+            # for supported structured-output models.
+            config_options["response_schema"] = (
+                response_schema
+            )
+
+        elif json_mode:
+
+            # Preserve Day 2 file selection behavior.
+            config_options["response_mime_type"] = (
+                "application/json"
+            )
+
+        else:
+
+            # Preserve ordinary text generation.
+            config_options["response_mime_type"] = (
+                "text/plain"
+            )
+
+        # Unpack the dictionary into keyword arguments.
+        config = types.GenerateContentConfig(
+            **config_options
         )
 
         # Start measuring API request latency.
