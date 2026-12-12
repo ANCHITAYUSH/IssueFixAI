@@ -14,10 +14,15 @@ from keyword_ranker import KeywordRanker
 # LLM integration
 from llm_client import LLMClient
 
-# Day 4: Structured fix and patch generation
+# Structured fix and patch generation
 from fix_generator import FixGenerator
 from patch_generator import PatchGenerator
 from output_manager import OutputManager
+
+# Autonomous repository investigation
+from repository_tools import RepositoryTools
+from tool_registry import ToolRegistry
+from repository_agent import RepositoryAgent
 
 # Application configuration
 from config import (
@@ -465,11 +470,136 @@ def main():
 
         return
 
+    
     # =============================================
-    # STEP 6: GENERATE STRUCTURED CODE FIX
+    # STEP 6: AGENTIC REPOSITORY INVESTIGATION
     # =============================================
 
-    print("\n[6/6] Generating structured code fix...")
+    print(
+        "\n[6/7] Starting agentic "
+        "repository investigation..."
+    )
+
+    # Record how many files were initially
+    # selected by the hybrid retrieval pipeline.
+    initial_file_count = len(source_files)
+
+    # Initialize read-only repository tools.
+    #
+    # The tools receive the exact repository
+    # snapshot and existing source cache.
+    repository_tools = RepositoryTools(
+        github_client=github,
+        issue=issue,
+        repository_context=repository_context,
+        source_cache=index.get(
+            "source_cache",
+            {}
+        ),
+        initial_source_files=source_files
+    )
+
+    # Register only explicitly permitted tools.
+    tool_registry = ToolRegistry(
+        repository_tools
+    )
+
+    # Initialize the investigation agent.
+    agent = RepositoryAgent(
+        tool_registry
+    )
+
+    # Allow Gemini to investigate the repository
+    # and request additional relevant files.
+    agent_result = agent.investigate(
+        issue=issue,
+        comments=comments,
+        initial_source_files=source_files,
+        repository_context=repository_context
+    )
+
+    # Replace the original source context with
+    # the complete context collected by the agent.
+    source_files = (
+        repository_tools.get_collected_files()
+    )
+
+    # Calculate how many additional files
+    # were discovered during investigation.
+    additional_files = (
+        len(source_files) - initial_file_count
+    )
+
+    print("\n" + "=" * 60)
+    print("AGENT INVESTIGATION RESULTS")
+    print("=" * 60)
+
+    print(
+        "Termination reason:",
+        agent_result["termination_reason"]
+    )
+
+    print(
+        "Agent rounds:",
+        agent_result["rounds"]
+    )
+
+    print(
+        "Tool calls:",
+        agent_result["tool_calls"]
+    )
+
+    print(
+        "Initial source files:",
+        initial_file_count
+    )
+
+    print(
+        "Additional files discovered:",
+        additional_files
+    )
+
+    print(
+        "Final source context files:",
+        len(source_files)
+    )
+
+    print(
+        "Agent tokens:",
+        agent_result["total_tokens"]
+    )
+
+    print(
+        "Agent latency:",
+        round(agent_result["latency"], 2),
+        "seconds"
+    )
+
+    print("\nInvestigation summary:")
+    print(agent_result["summary"])
+
+    # Display the complete source context.
+    print("\nFiles available for fix generation:")
+
+    for file in source_files:
+
+        print("-", file["path"])
+
+    # Never generate a fix without source evidence.
+    if not source_files:
+
+        print("No source context available.")
+
+        return
+
+    # =============================================
+    # STEP 7: GENERATE STRUCTURED CODE FIX
+    # =============================================
+
+    print(
+        "\n[7/7] Generating structured code fix..."
+    )
+
 
     # FixGenerator performs:
     #
@@ -633,9 +763,15 @@ def main():
             for file in source_files
         ),
 
-        # Total tokens recorded by the LLM client
-        # across the complete session.
-        "session_total_tokens": llm.total_tokens,
+        # The original LLM client tracks file selection
+        # and structured fix generation.
+        #
+        # The agent uses a separate Gemini client,
+        # so its token usage must be added explicitly.
+        "session_total_tokens": (
+            llm.total_tokens
+            + agent_result["total_tokens"]
+        ),
 
         # Analysis time excludes artifact persistence.
         "analysis_latency": round(
@@ -646,7 +782,40 @@ def main():
         "functional_tests_executed": False,
 
         # Git compatibility must be checked separately.
-        "patch_compatibility_verified": False
+        "patch_compatibility_verified": False,
+
+        # =====================================
+        # Agent investigation metrics
+        # =====================================
+
+        "initial_source_files": initial_file_count,
+
+        "additional_files_discovered": (
+            additional_files
+        ),
+
+        "agent_rounds": agent_result["rounds"],
+
+        "agent_tool_calls": (
+            agent_result["tool_calls"]
+        ),
+
+        "agent_tokens": (
+            agent_result["total_tokens"]
+        ),
+
+        "agent_latency": round(
+            agent_result["latency"],
+            4
+        ),
+
+        "agent_termination_reason": (
+            agent_result["termination_reason"]
+        ),
+
+        "agent_tool_history": (
+            agent_result["tool_history"]
+        ),
     }
 
     # =============================================
@@ -813,7 +982,7 @@ def main():
             "No code changes recommended."
         )
 
-    print("IssueFix AI - V0.4.0")
+    print("IssueFix AI - V0.5.0")
 
     print("=" * 60)
 

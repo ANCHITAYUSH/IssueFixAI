@@ -106,6 +106,25 @@ DIFF_CONTEXT_LINES = 3
 # BASE_DIR points to the backend directory.
 OUTPUT_DIR = BASE_DIR.parent / "outputs"
 
+# -----------------------------------------
+# Agent configuration
+# -----------------------------------------
+
+# Maximum number of LLM requests allowed
+# during repository investigation.
+MAX_AGENT_ROUNDS = 5
+
+# Maximum number of tool executions allowed
+# during a single investigation.
+MAX_AGENT_TOOL_CALLS = 8
+
+# Maximum number of matching paths returned
+# by a repository search operation.
+MAX_TOOL_SEARCH_RESULTS = 10
+
+# Maximum output tokens for each agent response.
+MAX_AGENT_OUTPUT_TOKENS = 2048
+
 
 # Fail immediately if required configuration is missing.
 # This is preferable to discovering the problem later
