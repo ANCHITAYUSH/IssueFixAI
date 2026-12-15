@@ -119,49 +119,76 @@ class JobManager:
 
         except Exception as error:
 
-            # Release capacity if scheduling failed.
+            # Release the reserved queue capacity.
             self.capacity.release()
 
-            # Mark the job as failed if it was created.
+            # Record scheduling failure if the
+            # database job was successfully created.
             if job is not None:
 
                 mapped = map_exception(error)
 
-                self.store.update(
-                    job.job_id,
+                try:
 
-                    status=JobStatus.FAILED,
+                    self.store.update(
 
-                    stage="failed",
+                        job.job_id,
 
-                    message="Scheduling failed",
+                        status=JobStatus.FAILED,
 
-                    error=mapped.message,
+                        stage="failed",
 
-                    error_details=mapped.details,
+                        message="Scheduling failed",
 
-                    completed_at=utc_now()
-                )
+                        error=mapped.message,
 
+                        error_details=mapped.details,
+
+                        completed_at=utc_now()
+                    )
+
+                except Exception as storage_error:
+
+                    # Preserve the original scheduling error
+                    # if failure persistence also fails.
+                    logger.error(
+
+                        "Could not persist scheduling failure: %s",
+
+                        type(storage_error).__name__
+                    )
+
+            # Propagate the original exception.
             raise
+
 
     def _execute_job(self, job_id):
         """
-        Execute an analysis inside a worker thread.
+        Execute a persistent analysis job
+        inside a background worker thread.
         """
 
         try:
 
-            # Retrieve the submitted job.
+            # Retrieve the job from PostgreSQL.
             job = self.store.get(job_id)
 
-            # Acquire the shared analysis slot.
-            # This also coordinates with the
-            # synchronous analysis endpoint.
+            # Ensure the job still exists.
+            if job is None:
+
+                logger.warning(
+                    "Job no longer exists: %s",
+                    job_id
+                )
+
+                return
+
+            # Acquire the shared execution slot.
             with analysis_slot:
 
-                # Mark the job as running.
+                # Persist the running state.
                 self.store.update(
+
                     job_id,
 
                     status=JobStatus.RUNNING,
@@ -181,11 +208,11 @@ class JobManager:
                     message
                 ):
                     """
-                    Receive progress updates from
-                    the AI analysis service.
+                    Persist each AI processing milestone.
                     """
 
                     self.store.update(
+
                         job_id,
 
                         stage=stage,
@@ -195,7 +222,7 @@ class JobManager:
                         message=message
                     )
 
-                # Execute the complete AI pipeline.
+                # Execute the existing AI pipeline.
                 result = self.service.analyze_issue(
 
                     issue_url=job.issue_url,
@@ -205,8 +232,9 @@ class JobManager:
                     progress_callback=progress_callback
                 )
 
-                # Save the completed analysis.
+                # Persist the completed result.
                 self.store.update(
+
                     job_id,
 
                     status=JobStatus.COMPLETED,
@@ -224,38 +252,55 @@ class JobManager:
 
         except Exception as error:
 
-            # Convert technical exceptions into
-            # structured application errors.
+            # Convert the original failure into
+            # a standardized application error.
             mapped = map_exception(error)
 
-            # Log a concise failure message.
             logger.warning(
+
                 "Job %s failed: %s",
+
                 job_id,
+
                 mapped.code
             )
 
-            # Store the error for REST and SSE clients.
-            self.store.update(
-                job_id,
+            try:
 
-                status=JobStatus.FAILED,
+                # Attempt to persist the failure.
+                self.store.update(
 
-                stage="failed",
+                    job_id,
 
-                message=mapped.title,
+                    status=JobStatus.FAILED,
 
-                error=mapped.message,
+                    stage="failed",
 
-                error_details=mapped.details,
+                    message=mapped.title,
 
-                completed_at=utc_now()
-            )
+                    error=mapped.message,
+
+                    error_details=mapped.details,
+
+                    completed_at=utc_now()
+                )
+
+            except Exception as storage_error:
+
+                # The database itself may be unavailable.
+                # Log this without hiding the original failure.
+                logger.error(
+
+                    "Could not persist failure for job %s: %s",
+
+                    job_id,
+
+                    type(storage_error).__name__
+                )
 
         finally:
 
-            # Always release queue capacity,
-            # regardless of success or failure.
+            # Always release the reserved queue slot.
             self.capacity.release()
 
     def get_job(self, job_id):

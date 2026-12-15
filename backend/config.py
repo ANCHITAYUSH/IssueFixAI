@@ -156,6 +156,32 @@ GEMINI_TIMEOUT_MS = 60000
 # the original request.
 GEMINI_RETRY_ATTEMPTS = 3
 
+# ==========================================
+# DATABASE CONFIGURATION
+# ==========================================
+
+# Read the database connection string.
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+
+# Number of connections retained in the pool.
+DATABASE_POOL_SIZE = 5
+
+# Maximum temporary connections beyond
+# the configured pool size.
+DATABASE_MAX_OVERFLOW = 5
+
+# Maximum time to wait for a pooled connection.
+DATABASE_POOL_TIMEOUT = 30
+
+# Recycle older database connections.
+DATABASE_POOL_RECYCLE = 1800
+
+# Default number of history records per page.
+HISTORY_DEFAULT_PAGE_SIZE = 20
+
+# Maximum allowed records per history request.
+HISTORY_MAX_PAGE_SIZE = 100
+
 
 # Fail immediately if required configuration is missing.
 # This is preferable to discovering the problem later

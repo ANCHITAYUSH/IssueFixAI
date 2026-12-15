@@ -1,41 +1,80 @@
 
-from pydantic import (
-    ConfigDict,
-    Field
-)
+from datetime import datetime
 
-from jobs.job_models import AnalysisJob
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from jobs.job_models import JobStatus
 
 
-class JobResponse(AnalysisJob):
+class JobResponse(BaseModel):
     """
-    Public job status response.
+    Lightweight public job status response.
 
-    Exclude the potentially large analysis result.
+    Exclude large AI-generated results.
     """
 
     model_config = ConfigDict(
         from_attributes=True
     )
 
-    # Do not expose the complete result
-    # in job status or SSE responses.
-    result: None = Field(
-        default=None,
-        exclude=True
-    )
+    # Job identification.
+    job_id: str
+
+    issue_url: str
+
+    use_agent: bool
+
+    # Current execution state.
+    status: JobStatus
+
+    progress: int
+
+    stage: str
+
+    message: str
+
+    # Execution timestamps.
+    created_at: datetime
+
+    updated_at: datetime
+
+    started_at: datetime | None = None
+
+    completed_at: datetime | None = None
+
+    # Failure information.
+    error: str | None = None
+
+    error_details: dict[str, Any] | None = None
 
     @classmethod
     def from_job(cls, job):
         """
-        Convert an internal job into a
-        lightweight public response.
+        Convert an internal AnalysisJob
+        into a lightweight public response.
         """
 
-        # Remove the complete analysis result.
-        data = job.model_dump(
-            exclude={"result"}
-        )
+        return cls.model_validate(job)
 
-        # Validate the public response.
-        return cls.model_validate(data)
+
+class HistoryResponse(BaseModel):
+    """
+    Paginated analysis history response.
+    """
+
+    # Jobs on the requested page.
+    items: list[JobResponse]
+
+    # Total matching records.
+    total: int
+
+    # Current page number.
+    page: int
+
+    # Number of records per page.
+    page_size: int
+
+    # Total number of available pages.
+    total_pages: int

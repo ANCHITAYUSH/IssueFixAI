@@ -2,6 +2,15 @@
 import httpx
 import requests
 
+# SQLAlchemy database exception types.
+from sqlalchemy.exc import (
+    OperationalError,
+    InterfaceError,
+    IntegrityError,
+    TimeoutError as DatabaseTimeoutError,
+    SQLAlchemyError
+)
+
 from google.genai import errors
 
 from exceptions.app_exception import AppException
@@ -26,6 +35,92 @@ def map_exception(error):
         if isinstance(error, AppException):
 
             return error
+
+                
+        # ======================================
+        # POSTGRESQL DATABASE ERRORS
+        # ======================================
+
+        # Connection pool or database timeout.
+        if isinstance(error, DatabaseTimeoutError):
+
+            return AppException(
+
+                504,
+
+                "DATABASE_TIMEOUT",
+
+                "Database request timed out",
+
+                "The database did not respond "
+                "within the expected time.",
+
+                "Try again later.",
+
+                True,
+
+                10
+            )
+
+
+        # PostgreSQL connection failure.
+        if isinstance(
+            error,
+            (OperationalError, InterfaceError)
+        ):
+
+            return AppException(
+
+                503,
+
+                "DATABASE_UNAVAILABLE",
+
+                "Database temporarily unavailable",
+
+                "The application could not complete "
+                "a database operation.",
+
+                "Check database connectivity "
+                "and configuration.",
+
+                True,
+
+                10
+            )
+
+
+        # Database constraint violation.
+        if isinstance(error, IntegrityError):
+
+            return AppException(
+
+                409,
+
+                "DATABASE_CONFLICT",
+
+                "Database conflict",
+
+                "The operation conflicts with "
+                "an existing database constraint."
+            )
+
+
+        # Other SQLAlchemy database errors.
+        if isinstance(error, SQLAlchemyError):
+
+            return AppException(
+
+                500,
+
+                "DATABASE_ERROR",
+
+                "Database operation failed",
+
+                "An unexpected database error occurred.",
+
+                "Check server logs."
+            )
+
 
         # ======================================
         # GEMINI API ERRORS

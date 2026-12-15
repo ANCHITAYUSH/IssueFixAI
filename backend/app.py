@@ -11,36 +11,90 @@ from api.routes import router as issue_router
 
 from api.job_routes import router as job_router
 
+from api.history_routes import router as history_router
+
 from api.schemas import HealthResponse
 
 from jobs.job_manager import JobManager
+
+from jobs.job_store import JobStore
+
+from database.connection import (
+    engine,
+    check_database_connection
+)
 
 from exceptions.error_handlers import (
     register_exception_handlers
 )
 
+from exceptions.error_mapper import map_exception
+
 
 @asynccontextmanager
 async def lifespan(app):
     """
-    Manage resources during application startup
-    and shutdown.
+    Manage database and background worker resources.
     """
 
-    # ======================================
-    # APPLICATION STARTUP
-    # ======================================
-
-    # Create one job manager per server process.
-    app.state.job_manager = JobManager()
-
-    print(
-        "IssueFix AI background manager started"
-    )
+    manager = None
 
     try:
 
-        # Allow FastAPI to process requests.
+        # ==================================
+        # DATABASE STARTUP
+        # ==================================
+
+        # Verify PostgreSQL connectivity.
+        connected = await asyncio.to_thread(
+            check_database_connection
+        )
+
+        if not connected:
+
+            raise RuntimeError(
+                "Database connection failed"
+            )
+
+        print(
+            "PostgreSQL connection successful",
+            flush=True
+        )
+
+        # Initialize the persistent job store.
+        store = JobStore()
+
+        # Recover jobs interrupted by a
+        # previous application process.
+        recovered = await asyncio.to_thread(
+
+            store.recover_interrupted_jobs
+        )
+
+        print(
+
+            f"Recovered interrupted jobs: {recovered}",
+
+            flush=True
+        )
+
+        # ==================================
+        # BACKGROUND JOB MANAGER
+        # ==================================
+
+        # Inject the PostgreSQL-backed store.
+        manager = JobManager(
+            store=store
+        )
+
+        app.state.job_manager = manager
+
+        print(
+            "IssueFix AI V0.8.0 started",
+            flush=True
+        )
+
+        # Allow FastAPI to accept requests.
         yield
 
     finally:
@@ -49,29 +103,38 @@ async def lifespan(app):
         # APPLICATION SHUTDOWN
         # ==================================
 
-        # Shut down the worker pool without
-        # blocking the asyncio event loop.
+        # Wait for accepted jobs to finish.
+        if manager is not None:
+
+            await asyncio.to_thread(
+                manager.shutdown
+            )
+
+        # Release pooled database connections.
         await asyncio.to_thread(
-            app.state.job_manager.shutdown
+            engine.dispose
         )
 
         print(
-            "IssueFix AI background manager stopped"
+            "IssueFix AI stopped",
+            flush=True
         )
 
 
-# Initialize the FastAPI application.
+# ==========================================
+# APPLICATION INITIALIZATION
+# ==========================================
+
 app = FastAPI(
 
     title="IssueFix AI API",
 
     description=(
-        "AI-powered GitHub issue analysis using "
-        "hybrid RAG, agentic investigation, "
-        "structured outputs and background jobs."
+        "AI-powered GitHub issue analysis "
+        "with persistent PostgreSQL history."
     ),
 
-    version="0.7.1",
+    version="0.8.0",
 
     lifespan=lifespan
 )
@@ -81,18 +144,18 @@ app = FastAPI(
 register_exception_handlers(app)
 
 
-# ==============================================
+# ==========================================
 # CORS CONFIGURATION
-# ==============================================
+# ==========================================
 
-# Allow our future React development server
-# to communicate with FastAPI.
 app.add_middleware(
 
     CORSMiddleware,
 
     allow_origins=[
+
         "http://localhost:5173",
+
         "http://127.0.0.1:5173"
     ],
 
@@ -114,22 +177,31 @@ app.add_middleware(
 )
 
 
-# ==============================================
+# ==========================================
 # GENERAL ENDPOINTS
-# ==============================================
+# ==========================================
 
 @app.get("/")
 def root():
     """
-    Return basic application information.
+    Return application information.
     """
 
     return {
+
         "service": "IssueFix AI",
-        "version": "0.7.1",
+
+        "version": "0.8.0",
+
         "status": "running",
+
         "documentation": "/docs",
-        "health": "/health"
+
+        "health": "/health",
+
+        "readiness": "/ready",
+
+        "history": "/api/v1/history"
     }
 
 
@@ -139,22 +211,57 @@ def root():
 )
 def health_check():
     """
-    Confirm that the API process is running.
+    Liveness check.
+
+    Confirms the API process is running.
     """
 
     return {
+
         "status": "healthy",
+
         "service": "IssueFix AI",
-        "version": "0.7.1"
+
+        "version": "0.8.0"
     }
 
 
-# ==============================================
-# REGISTER API ROUTERS
-# ==============================================
+@app.get("/ready")
+def readiness_check():
+    """
+    Readiness check.
 
-# Register synchronous analysis endpoints.
+    Confirms PostgreSQL is reachable.
+    """
+
+    try:
+
+        check_database_connection()
+
+        return {
+
+            "status": "ready",
+
+            "database": "connected"
+        }
+
+    except Exception as error:
+
+        mapped = map_exception(error)
+
+        if mapped is error:
+
+            raise
+
+        raise mapped from error
+
+
+# ==========================================
+# REGISTER API ROUTERS
+# ==========================================
+
 app.include_router(issue_router)
 
-# Register background job endpoints.
 app.include_router(job_router)
+
+app.include_router(history_router)
