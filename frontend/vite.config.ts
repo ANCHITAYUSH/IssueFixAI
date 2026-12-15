@@ -1,11 +1,19 @@
-import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
-// https://vite.dev/config/
 export default defineConfig({
-  devtools: {
-    // Remove this `apply` property to enable devtools for build as well
-    apply: 'serve',
+  plugins: [
+    // React and TypeScript support.
+    react(),
+
+    // Tailwind CSS v4 integration.
+    tailwindcss(),
+  ],
+
+  server: {
+    // Keep the development port consistent with backend CORS.
+    port: 5173,
+    strictPort: true,
   },
-  plugins: [react()],
-})
+});
