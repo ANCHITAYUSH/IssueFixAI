@@ -1,220 +1,176 @@
-import { useEffect, useState } from "react";
+import { LoaderCircle } from "lucide-react";
+
 import { motion } from "motion/react";
 
 import { Hero } from "../features/playground/Hero";
 import { MissionForm } from "../features/playground/MissionForm";
 import { AISquad } from "../features/playground/AISquad";
+
+import {
+  MissionProgress,
+  getActiveSquadMember,
+} from "../features/investigation/MissionProgress";
+
+import {
+  LiveTerminal,
+} from "../features/investigation/LiveTerminal";
+
+import {
+  AnalysisResult,
+} from "../features/workbench/AnalysisResult";
+
+import {
+  ErrorAlert,
+} from "../components/common/ErrorAlert";
+
 import { Panel } from "../components/ui/Panel";
 
-import type { MissionInput } from "../types/playground";
+import {
+  useAnalysisJob,
+} from "../hooks/useAnalysisJob";
 
-// Temporary stages for frontend development.
-// These will be replaced by real SSE events.
-const stages = [
-  {
-    member: "scout",
-    message: "Fetching GitHub issue...",
-    progress: 10,
-  },
-  {
-    member: "scout",
-    message: "Exploring repository...",
-    progress: 25,
-  },
-  {
-    member: "brainy",
-    message: "Generating code embeddings...",
-    progress: 40,
-  },
-  {
-    member: "brainy",
-    message: "Ranking relevant files...",
-    progress: 55,
-  },
-  {
-    member: "detective",
-    message: "Investigating source files...",
-    progress: 70,
-  },
-  {
-    member: "fixer",
-    message: "Preparing proposed fix...",
-    progress: 85,
-  },
-  {
-    member: "fixer",
-    message: "Simulation complete!",
-    progress: 100,
-  },
-];
+import {
+  useBackendHealth,
+} from "../hooks/useBackendHealth";
+
+import type {
+  MascotMood,
+} from "../components/mascot/BugMascot";
 
 export function PlaygroundPage() {
-  const [mission, setMission] =
-    useState<MissionInput | null>(null);
+  // Centralized job state and backend communication.
+  const analysis = useAnalysisJob();
 
-  const [stageIndex, setStageIndex] = useState(-1);
-  const [isRunning, setIsRunning] = useState(false);
+  // Monitor backend availability.
+  const health = useBackendHealth();
 
-  // Quick scan excludes the investigation stage.
-  const pipeline =
-    mission?.mode === "quick"
-      ? stages.filter(
-          (stage) => stage.member !== "detective"
+  // Determine the mascot's current expression.
+  const mood: MascotMood =
+    analysis.error || analysis.resultError
+      ? "error"
+      : analysis.isRunning ||
+          analysis.isResultLoading
+        ? "working"
+        : analysis.result
+          ? "success"
+          : "idle";
+
+  // Activate the appropriate squad member
+  // using the real backend stage.
+  const activeMember =
+    analysis.isRunning
+      ? getActiveSquadMember(
+          analysis.job?.stage
         )
-      : stages;
-
-  const currentStage = pipeline[stageIndex];
-
-  const progress = currentStage?.progress ?? 0;
-
-  // A simulated successful run is not a verified fix.
-  const isComplete = progress === 100;
-
-  function handleLaunch(input: MissionInput) {
-    setMission(input);
-    setStageIndex(0);
-    setIsRunning(true);
-  }
-
-  useEffect(() => {
-    if (!isRunning) {
-      return;
-    }
-
-    // Stop once the last simulated stage is reached.
-    if (stageIndex >= pipeline.length - 1) {
-      setIsRunning(false);
-      return;
-    }
-
-    // Advance to the next simulated stage.
-    const timeout = window.setTimeout(() => {
-      setStageIndex((previous) => previous + 1);
-    }, 1100);
-
-    // Prevent timers from surviving component unmounts.
-    return () => window.clearTimeout(timeout);
-
-  }, [isRunning, stageIndex, pipeline.length]);
+      : undefined;
 
   return (
     <div className="space-y-6">
 
-      {/* Main hero and mascot */}
-      <Hero
-        mood={
-          isRunning
-            ? "working"
-            : isComplete
-              ? "success"
-              : "idle"
-        }
-      />
+      {/* Animated hero */}
+      <Hero mood={mood} />
 
-      {/* Mission input */}
+      {/* Backend connectivity warning */}
+      {health.isError && (
+        <Panel className="border-sunshine">
+          <p className="text-sm font-bold text-sunshine">
+            Backend connectivity issue detected.
+          </p>
+
+          <p className="mt-2 text-xs text-muted">
+            Ensure FastAPI is running at
+            http://127.0.0.1:8000.
+            You can retry the health check
+            from the navigation bar.
+          </p>
+        </Panel>
+      )}
+
+      {/* Mission submission */}
       <MissionForm
-        onLaunch={handleLaunch}
-        isRunning={isRunning}
+        onLaunch={(mission) => {
+          void analysis.launch(mission);
+        }}
+        isRunning={
+          analysis.isRunning ||
+          analysis.isResultLoading
+        }
       />
 
       {/* Interactive squad */}
       <AISquad
-        activeMember={
-          isRunning ? currentStage?.member : undefined
-        }
+        activeMember={activeMember}
       />
 
-      {/* Pipeline progress */}
-      <Panel className="mt-8">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="font-heading text-lg font-bold">
-            Mission progress
-          </h2>
+      {/* Actual background job progress */}
+      <MissionProgress
+        job={analysis.job}
+        connection={analysis.connection}
+        isSubmitting={analysis.isSubmitting}
+      />
 
-          <span className="font-code text-lg font-bold text-lavender">
-            {progress}%
-          </span>
-        </div>
+      {/* Structured analysis errors */}
+      {analysis.error && (
+        <ErrorAlert
+          error={analysis.error}
+          onRetry={
+            analysis.job?.status === "failed"
+              ? analysis.retry
+              : undefined
+          }
+          isRetrying={analysis.isRunning}
+        />
+      )}
 
-        {/* Accessible progress bar */}
-        <div
-          role="progressbar"
-          aria-label="Mission progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={progress}
-          className="mt-4 h-3 overflow-hidden rounded-full bg-elevated"
-        >
-          <motion.div
-            initial={{ width: 0 }}
-            animate={{ width: `${progress}%` }}
-            transition={{ duration: 0.4 }}
-            className="h-full rounded-full bg-lavender"
-          />
-        </div>
+      {/* Actual backend progress snapshots */}
+      <LiveTerminal
+        logs={analysis.logs}
+        isRunning={analysis.isRunning}
+      />
 
-        <p
-          role="status"
-          className="mt-4 text-sm font-bold text-muted"
-        >
-          {currentStage?.message ?? "Ready to hunt."}
-        </p>
+      {/* Loading final analysis results */}
+      {analysis.isResultLoading && (
+        <Panel>
+          <div className="flex items-center gap-3">
+            <LoaderCircle className="animate-spin text-lavender" />
 
-        {/* Temporary simulation disclaimer */}
-        <p className="mt-2 text-xs text-muted">
-          Frontend simulation — no live API requests.
-        </p>
-      </Panel>
-
-      {/* Live investigation preview */}
-      <Panel>
-        <h2 className="mb-4 font-heading text-lg font-bold">
-          ⚡ Live investigation
-        </h2>
-
-        <div className="min-h-44 rounded-lg border border-outline bg-canvas p-4 font-code text-xs leading-loose text-lime">
-
-          {stageIndex === -1 ? (
-            <p>
-              {">"} Squad standing by...
+            <p className="text-sm font-bold text-muted">
+              Retrieving the completed analysis...
             </p>
-          ) : (
-            pipeline
-              .slice(0, stageIndex + 1)
-              .map((stage, index) => (
-                <motion.p
-                  key={stage.message}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                >
-                  <span className="text-muted">
-                    [{String(index + 1).padStart(2, "0")}]
-                  </span>{" "}
+          </div>
+        </Panel>
+      )}
 
-                  {stage.message}
-                </motion.p>
-              ))
-          )}
-        </div>
-      </Panel>
+      {/* Retry result retrieval without rerunning AI. */}
+      {analysis.resultError && (
+        <ErrorAlert
+          error={analysis.resultError}
+          onRetry={() => {
+            void analysis.refetchResult();
+          }}
+        />
+      )}
 
-      {/* Simulation completion message */}
-      {isComplete && (
+      {/* Display the completed analysis */}
+      {analysis.result && analysis.job && (
         <motion.div
-          initial={{ opacity: 0, scale: 0.97 }}
-          animate={{ opacity: 1, scale: 1 }}
+          initial={{
+            opacity: 0,
+            y: 12,
+          }}
+          animate={{
+            opacity: 1,
+            y: 0,
+          }}
+          transition={{
+            duration: 0.4,
+          }}
         >
-          <Panel className="border-lime">
-            <h2 className="font-heading text-2xl font-black text-lime">
-              ✦ Mission complete!
-            </h2>
-
-            <p className="mt-3 text-sm text-muted">
-              The simulated pipeline completed successfully.
-              No repository was analyzed and no actual patch
-              was generated.
-            </p>
-          </Panel>
+          <AnalysisResult
+            key={analysis.job.job_id}
+            jobId={analysis.job.job_id}
+            result={analysis.result}
+          />
         </motion.div>
       )}
     </div>

@@ -6,9 +6,11 @@ import {
 } from "lucide-react";
 
 import { NavLink, Link } from "react-router-dom";
-import { cn } from "../../lib/utils";
 
-// Define navigation routes in one place.
+import { cn } from "../../lib/utils";
+import { useBackendHealth } from "../../hooks/useBackendHealth";
+
+// Application navigation configuration.
 const navigation = [
   {
     label: "Playground",
@@ -28,6 +30,15 @@ const navigation = [
 ];
 
 export function Navbar() {
+  // Fetch actual backend health.
+  const health = useBackendHealth();
+
+  const status = health.isPending
+    ? "checking"
+    : health.isOnline
+      ? "online"
+      : "offline";
+
   return (
     <header className="sticky top-0 z-40 border-b border-outline bg-surface/95 backdrop-blur-xl">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-4">
@@ -49,7 +60,7 @@ export function Navbar() {
           </span>
         </Link>
 
-        {/* Application navigation */}
+        {/* Main navigation */}
         <nav
           aria-label="Main navigation"
           className="flex flex-wrap items-center gap-2"
@@ -81,14 +92,38 @@ export function Navbar() {
           })}
         </nav>
 
-        {/* Temporary status until health API integration. */}
-        <div className="flex items-center gap-2 rounded-full border border-outline px-3 py-2">
-          <span className="h-2 w-2 rounded-full bg-sunshine" />
+        {/* Live backend connectivity indicator */}
+        <button
+          type="button"
+          onClick={() => {
+            void health.refetch();
+          }}
+          title="Click to check backend connectivity"
+          className="flex items-center gap-2 rounded-full border border-outline px-3 py-2"
+        >
+          <span
+            className={cn(
+              "h-2 w-2 rounded-full",
 
-          <span className="text-xs font-bold text-muted">
-            DEMO MODE
+              status === "online" && "bg-lime",
+              status === "offline" && "bg-bubblegum",
+              status === "checking" &&
+                "animate-pulse bg-sunshine"
+            )}
+          />
+
+          <span
+            className={cn(
+              "text-xs font-bold",
+
+              status === "online" && "text-lime",
+              status === "offline" && "text-bubblegum",
+              status === "checking" && "text-sunshine"
+            )}
+          >
+            API {status.toUpperCase()}
           </span>
-        </div>
+        </button>
       </div>
     </header>
   );
