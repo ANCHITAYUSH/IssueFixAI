@@ -1,48 +1,52 @@
 
 import logging
 
-from threading import BoundedSemaphore
-
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from api.schemas import (
     AnalyzeIssueRequest,
     AnalyzeIssueResponse
 )
 
-from github_client import GitHubClient
 from services.issue_service import IssueService
 
+from services.execution_control import analysis_slot
 
-# Create a logger for server-side errors.
+from exceptions.app_exception import AppException
+
+from exceptions.error_mapper import map_exception
+
+from github_client import GitHubClient
+
+
 logger = logging.getLogger(__name__)
 
-# Group all issue-related API endpoints.
+
+# Create the issue analysis router.
 router = APIRouter(
     prefix="/api/v1/issues",
     tags=["Issue Analysis"]
 )
 
-# Create the reusable AI service.
-issue_service = IssueService()
 
-# Allow only one analysis at a time per server
-# process to limit local memory and API usage.
-analysis_slot = BoundedSemaphore(1)
+# Initialize the analysis service.
+issue_service = IssueService()
 
 
 @router.post(
     "/analyze",
     response_model=AnalyzeIssueResponse
 )
-def analyze_issue(request: AnalyzeIssueRequest):
+def analyze_issue(
+    request: AnalyzeIssueRequest
+):
     """
-    Analyze a public GitHub issue and generate
-    a structured code fix and Git patch.
+    Execute an analysis synchronously.
+
+    The client waits until processing finishes.
     """
 
-    # Validate the URL before starting expensive
-    # repository indexing or LLM operations.
+    # Validate the URL before reserving capacity.
     try:
 
         GitHubClient().parse_issue_url(
@@ -51,57 +55,61 @@ def analyze_issue(request: AnalyzeIssueRequest):
 
     except ValueError as error:
 
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
+        raise AppException(
+            400,
+            "INVALID_ISSUE_URL",
+            "Invalid GitHub URL",
+            "Enter a public GitHub issue URL."
         ) from error
 
-    # Reject concurrent analysis requests instead
-    # of exhausting memory or Gemini API quotas.
-    if not analysis_slot.acquire(blocking=False):
+    # Attempt to acquire an execution slot.
+    acquired = analysis_slot.acquire(
+        blocking=False
+    )
 
-        raise HTTPException(
-            status_code=429,
-            detail="Another analysis is running. Try again later."
+    # Reject concurrent analysis when busy.
+    if not acquired:
+
+        raise AppException(
+            429,
+            "ANALYSIS_BUSY",
+            "Analysis busy",
+            "Another analysis is running.",
+            "Try again later.",
+            True,
+            5
         )
 
     try:
 
-        # Execute the complete AI pipeline.
-        result = issue_service.analyze_issue(
+        # Execute the AI pipeline.
+        return issue_service.analyze_issue(
+
             issue_url=request.issue_url,
+
             use_agent=request.use_agent
         )
 
-        # FastAPI validates the returned response
-        # using AnalyzeIssueResponse.
-        return result
+    except Exception as error:
 
-    except ValueError:
+        # Translate technical exceptions.
+        mapped = map_exception(error)
 
-        # Analysis could not be completed with
-        # the available repository context.
-        logger.exception("Issue analysis rejected")
-
-        raise HTTPException(
-            status_code=422,
-            detail="Unable to analyze the supplied issue."
+        logger.warning(
+            "Analysis failed: %s",
+            mapped.code
         )
 
-    except Exception:
+        # Avoid raising an exception from itself.
+        if mapped is error:
 
-        # Keep internal errors in server logs.
-        # Do not expose credentials or stack traces
-        # to external API consumers.
-        logger.exception("Issue analysis failed")
+            raise
 
-        raise HTTPException(
-            status_code=500,
-            detail="Issue analysis failed. Check server logs."
-        )
+        # Allow the global exception handler
+        # to construct the HTTP response.
+        raise mapped from error
 
     finally:
 
-        # Always release the analysis slot,
-        # including when an exception occurs.
+        # Always release execution capacity.
         analysis_slot.release()

@@ -125,6 +125,37 @@ MAX_TOOL_SEARCH_RESULTS = 10
 # Maximum output tokens for each agent response.
 MAX_AGENT_OUTPUT_TOKENS = 2048
 
+# ==========================================
+# BACKGROUND JOB CONFIGURATION
+# ==========================================
+
+# Maximum number of simultaneous AI analyses.
+MAX_JOB_WORKERS = 1
+
+# Maximum number of additional waiting jobs.
+MAX_QUEUED_JOBS = 5
+
+# Maximum number of jobs retained in memory.
+MAX_STORED_JOBS = 100
+
+# Time between SSE status checks, in seconds.
+SSE_POLL_INTERVAL = 0.5
+
+# Keep idle SSE connections alive.
+SSE_HEARTBEAT_SECONDS = 15
+
+
+# ==========================================
+# LLM RELIABILITY
+# ==========================================
+
+# Gemini HTTP timeout in milliseconds.
+GEMINI_TIMEOUT_MS = 60000
+
+# Total attempts per model, including
+# the original request.
+GEMINI_RETRY_ATTEMPTS = 3
+
 
 # Fail immediately if required configuration is missing.
 # This is preferable to discovering the problem later

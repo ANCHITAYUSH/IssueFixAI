@@ -1,36 +1,45 @@
 
 import time
 
-# GitHub integration.
 from github_client import GitHubClient
+
 from repository_explorer import RepositoryExplorer
 
-# Semantic retrieval and hybrid search.
-from embedding_service import EmbeddingService
 from repository_indexer import RepositoryIndexer
+
+from embedding_service import EmbeddingService
+
 from keyword_ranker import KeywordRanker
+
 from file_selector import FileSelector
 
-# LLM integration.
 from llm_client import LLMClient
 
-# Agentic repository investigation.
-from repository_tools import RepositoryTools
-from tool_registry import ToolRegistry
-from repository_agent import RepositoryAgent
-
-# Structured fix and patch generation.
 from fix_generator import FixGenerator
+
 from patch_generator import PatchGenerator
 
-# Existing application limits.
+from repository_tools import RepositoryTools
+
+from tool_registry import ToolRegistry
+
+from repository_agent import RepositoryAgent
+
 from config import (
     MAX_CONTEXT_CHARS,
     MAX_FILE_SIZE
 )
 
+from exceptions.app_exception import AppException
+
 
 class IssueService:
+    """
+    Orchestrate the complete IssueFix AI pipeline.
+
+    This service can be called by synchronous APIs
+    or background workers.
+    """
 
     def retrieve_source_files(
         self,
@@ -41,43 +50,45 @@ class IssueService:
         source_cache
     ):
         """
-        Retrieve the selected source files from
-        the exact repository commit.
-
-        Reuse cached source code whenever possible.
+        Retrieve selected source files while
+        enforcing context limits.
         """
 
-        source_files = []
+        sources = []
 
-        total_chars = 0
+        seen = set()
 
-        visited_paths = set()
+        total = 0
 
-        for selected_file in selected_files:
+        for file in selected_files:
 
-            path = selected_file["path"]
+            path = file["path"]
 
-            # Avoid retrieving the same file twice.
-            if path in visited_paths:
+            # Prevent duplicate file retrieval.
+            if path in seen:
+
                 continue
 
-            visited_paths.add(path)
+            seen.add(path)
 
             try:
 
-                # Prefer previously indexed content.
+                # Reuse source from the embedding index.
                 if path in source_cache:
 
                     content = source_cache[path]
 
                 else:
 
-                    # Retrieve content from the
-                    # exact commit used for analysis.
+                    # Fetch the file at the pinned commit.
                     content = github.get_file(
-                        owner=issue["owner"],
-                        repo=issue["repository"],
-                        path=path,
+
+                        issue["owner"],
+
+                        issue["repository"],
+
+                        path,
+
                         ref=commit_sha
                     )
 
@@ -87,207 +98,301 @@ class IssueService:
                 UnicodeError
             ):
 
-                # Skip files that cannot be retrieved.
+                # Skip files that cannot be retrieved
+                # or decoded.
                 continue
 
             # Reject empty or invalid source content.
-            if not isinstance(content, str):
+            if (
+                not isinstance(content, str)
+                or not content.strip()
+            ):
+
                 continue
 
-            if not content.strip():
+            # Enforce the individual file-size limit.
+            if (
+                len(content.encode("utf-8"))
+                > MAX_FILE_SIZE
+            ):
+
                 continue
 
-            # Enforce the maximum file size.
-            if len(content.encode("utf-8")) > MAX_FILE_SIZE:
+            # Enforce the total LLM context limit.
+            if (
+                total + len(content)
+                > MAX_CONTEXT_CHARS
+            ):
+
                 continue
 
-            # Enforce the total LLM context budget.
-            if total_chars + len(content) > MAX_CONTEXT_CHARS:
-                continue
+            # Store the selected source file.
+            sources.append({
 
-            source_files.append({
                 "path": path,
+
                 "content": content,
-                "reason": selected_file.get(
+
+                "reason": file.get(
                     "reason",
-                    ""
+                    "Retrieved source"
                 )
             })
 
-            total_chars += len(content)
+            total += len(content)
 
-        return source_files
+        return sources
 
     def analyze_issue(
         self,
-        issue_url: str,
-        use_agent: bool = True
+        issue_url,
+        use_agent=True,
+        progress_callback=None
     ):
         """
-        Execute the complete IssueFix AI pipeline.
+        Execute the complete AI analysis pipeline.
 
-        This method replaces terminal input/output
-        with function parameters and return values.
+        progress_callback is optional so this
+        service also supports synchronous execution.
         """
 
-        start_time = time.perf_counter()
+        start = time.perf_counter()
 
-        # Create fresh request-specific clients.
-        # This prevents token counters and agent
-        # state from being shared between requests.
-        github = GitHubClient()
+        def emit(
+            stage,
+            progress,
+            message
+        ):
+            """
+            Send progress information to the caller.
+            """
 
-        llm = LLMClient()
+            if progress_callback is not None:
 
-        explorer = RepositoryExplorer(github)
+                progress_callback(
+                    stage,
+                    progress,
+                    message
+                )
 
-        keyword_ranker = KeywordRanker()
+        # ======================================
+        # STAGE 1: VALIDATE REPOSITORY
+        # ======================================
 
-        selector = FileSelector(llm)
-
-        fix_generator = FixGenerator(llm)
-
-        patch_generator = PatchGenerator()
-
-        # =====================================
-        # STEP 1: VALIDATE THE REPOSITORY
-        # =====================================
-
-        owner, repo, issue_number = (
-            github.parse_issue_url(issue_url)
+        emit(
+            "validating",
+            5,
+            "Validating repository"
         )
 
+        github = GitHubClient()
+
+        try:
+
+            owner, repo, number = (
+                github.parse_issue_url(issue_url)
+            )
+
+        except ValueError as error:
+
+            raise AppException(
+                400,
+                "INVALID_ISSUE_URL",
+                "Invalid GitHub URL",
+                "Enter a public GitHub issue URL."
+            ) from error
+
+        # Restrict analysis to public repositories.
         repository = github.get_repository(
             owner,
             repo
         )
 
-        # Only public repositories are supported.
         if repository.get("private"):
 
-            raise ValueError(
-                "Private repositories are not supported"
+            raise AppException(
+                403,
+                "PRIVATE_REPOSITORY",
+                "Private repository",
+                "Only public repositories are supported."
             )
 
-        # =====================================
-        # STEP 2: FETCH THE GITHUB ISSUE
-        # =====================================
+        # ======================================
+        # STAGE 2: FETCH ISSUE
+        # ======================================
 
+        emit(
+            "fetching",
+            10,
+            "Fetching issue and comments"
+        )
+
+        # Retrieve GitHub issue information.
         issue = github.get_issue(issue_url)
 
+        # Retrieve issue discussion.
         comments = github.get_comments(
             owner,
             repo,
-            issue_number
+            number
         )
 
-        # =====================================
-        # STEP 3: EXPLORE THE REPOSITORY
-        # =====================================
+        # ======================================
+        # STAGE 3: EXPLORE REPOSITORY
+        # ======================================
 
-        repository_context = explorer.explore(
+        emit(
+            "exploring",
+            20,
+            "Exploring repository"
+        )
+
+        explorer = RepositoryExplorer(github)
+
+        context = explorer.explore(
             owner,
             repo
         )
 
-        files = repository_context["files"]
+        # Retrieve eligible files.
+        files = context["files"]
 
-        commit_sha = repository_context[
-            "commit_sha"
-        ]
+        # Pin all source retrieval to this commit.
+        sha = context["commit_sha"]
 
         if not files:
 
-            raise ValueError(
-                "No supported source files found"
+            raise AppException(
+                422,
+                "NO_SOURCE",
+                "No eligible source files",
+                "The repository contains no "
+                "supported source files."
             )
 
-        # =====================================
-        # STEP 4: BUILD THE SEMANTIC INDEX
-        # =====================================
+        # Initialize the shared LLM client.
+        llm = LLMClient()
 
-        embedding_service = EmbeddingService()
+        # ======================================
+        # STAGE 4: GENERATE EMBEDDINGS
+        # ======================================
 
-        indexer = RepositoryIndexer(
-            github,
-            embedding_service
+        emit(
+            "indexing",
+            35,
+            "Generating embeddings"
         )
 
-        # Rank candidate files using keywords.
-        ranked_files = keyword_ranker.rank(
+        # Load the local embedding model.
+        embeddings = EmbeddingService()
+
+        # Rank files before indexing.
+        keyword_ranker = KeywordRanker()
+
+        ranked = keyword_ranker.rank(
             issue,
             files,
             top_k=len(files)
         )
 
-        # Generate embeddings for source chunks.
-        index = indexer.build_index(
-            owner=owner,
-            repo=repo,
-            files=ranked_files,
-            commit_sha=commit_sha
+        # Build the repository vector index.
+        indexer = RepositoryIndexer(
+            github,
+            embeddings
         )
 
-        # =====================================
-        # STEP 5: HYBRID FILE SELECTION
-        # =====================================
+        index = indexer.build_index(
+
+            owner=owner,
+
+            repo=repo,
+
+            files=ranked,
+
+            commit_sha=sha
+        )
+
+        # ======================================
+        # STAGE 5: HYBRID FILE RETRIEVAL
+        # ======================================
+
+        emit(
+            "retrieving",
+            50,
+            "Selecting relevant files"
+        )
 
         selection_start = time.perf_counter()
 
-        selected_files = selector.select_hybrid(
+        selector = FileSelector(llm)
+
+        selected = selector.select_hybrid(
+
             issue=issue,
+
             comments=comments,
+
             files=files,
+
             index=index,
-            embedding_service=embedding_service
+
+            embedding_service=embeddings
         )
 
         selection_latency = (
-            time.perf_counter() - selection_start
+            time.perf_counter()
+            - selection_start
         )
 
-        # Ensure every selected file exists in
-        # the repository's approved file list.
-        allowed_paths = {
+        # Build an allowlist of valid source paths.
+        allowed = {
             file["path"]
             for file in files
         }
 
-        selected_files = [
+        # Reject hallucinated file paths.
+        selected = [
             file
-            for file in selected_files
-            if file["path"] in allowed_paths
+            for file in selected
+            if file["path"] in allowed
         ]
 
-        if not selected_files:
+        # ======================================
+        # STAGE 6: READ SELECTED SOURCE
+        # ======================================
 
-            raise ValueError(
-                "No relevant source files identified"
-            )
+        emit(
+            "reading_files",
+            60,
+            "Reading selected source"
+        )
 
-        # =====================================
-        # STEP 6: RETRIEVE SOURCE CODE
-        # =====================================
+        sources = self.retrieve_source_files(
 
-        source_files = self.retrieve_source_files(
             github=github,
+
             issue=issue,
-            selected_files=selected_files,
-            commit_sha=commit_sha,
+
+            selected_files=selected,
+
+            commit_sha=sha,
+
             source_cache=index["source_cache"]
         )
 
-        if not source_files:
+        if not sources:
 
-            raise ValueError(
-                "Unable to retrieve relevant source code"
+            raise AppException(
+                422,
+                "INSUFFICIENT_CONTEXT",
+                "Insufficient source context",
+                "No relevant source could be retrieved."
             )
 
-        initial_file_count = len(source_files)
+        initial = len(sources)
 
-        # Default agent report when agentic
-        # investigation is disabled.
-        agent_result = {
+        # Default agent metrics when disabled.
+        agent = {
             "summary": "",
             "termination_reason": "disabled",
             "rounds": 0,
@@ -297,77 +402,114 @@ class IssueService:
             "latency": 0
         }
 
-        # =====================================
-        # STEP 7: AGENTIC INVESTIGATION
-        # =====================================
+        # ======================================
+        # STAGE 7: AGENTIC INVESTIGATION
+        # ======================================
 
         if use_agent:
 
-            repository_tools = RepositoryTools(
+            emit(
+                "investigating",
+                70,
+                "Investigating repository dependencies"
+            )
+
+            # Initialize read-only repository tools.
+            tools = RepositoryTools(
+
                 github_client=github,
+
                 issue=issue,
-                repository_context=repository_context,
+
+                repository_context=context,
+
                 source_cache=index["source_cache"],
-                initial_source_files=source_files
+
+                initial_source_files=sources
             )
 
-            tool_registry = ToolRegistry(
-                repository_tools
+            # Register available agent tools.
+            registry = ToolRegistry(tools)
+
+            # Create the repository agent.
+            repository_agent = RepositoryAgent(
+                registry
             )
 
-            agent = RepositoryAgent(
-                tool_registry
-            )
+            # Execute controlled investigation.
+            agent = repository_agent.investigate(
 
-            # Allow the agent to discover additional
-            # files using controlled read-only tools.
-            agent_result = agent.investigate(
                 issue=issue,
+
                 comments=comments,
-                initial_source_files=source_files,
-                repository_context=repository_context
+
+                initial_source_files=sources,
+
+                repository_context=context
             )
 
-            # Include all source files collected
-            # during the investigation.
-            source_files = (
-                repository_tools.get_collected_files()
-            )
+            # Retrieve all source files collected
+            # during agent investigation.
+            sources = tools.get_collected_files()
 
-        # =====================================
-        # STEP 8: GENERATE STRUCTURED FIX
-        # =====================================
+        # ======================================
+        # STAGE 8: GENERATE STRUCTURED FIX
+        # ======================================
 
-        fix_result = fix_generator.generate(
-            issue=issue,
-            comments=comments,
-            source_files=source_files,
-            commit_sha=commit_sha
+        emit(
+            "generating",
+            85,
+            "Generating structured fix"
         )
 
-        response = fix_result["response"]
+        fix_generator = FixGenerator(llm)
 
-        # =====================================
-        # STEP 9: GENERATE GIT PATCH
-        # =====================================
+        fix = fix_generator.generate(
 
-        patch = patch_generator.generate_patch(
+            issue=issue,
+
+            comments=comments,
+
+            source_files=sources,
+
+            commit_sha=sha
+        )
+
+        response = fix["response"]
+
+        # ======================================
+        # STAGE 9: GENERATE GIT PATCH
+        # ======================================
+
+        emit(
+            "patching",
+            95,
+            "Generating Git patch"
+        )
+
+        generator = PatchGenerator()
+
+        patch = generator.generate_patch(
+
             response=response,
-            source_files=source_files
+
+            source_files=sources
         )
 
         statistics = (
-            patch_generator.calculate_statistics(
-                patch
-            )
+            generator.calculate_statistics(patch)
         )
 
-        # =====================================
-        # STEP 10: BUILD PERFORMANCE METRICS
-        # =====================================
+        # ======================================
+        # STAGE 10: COLLECT METRICS
+        # ======================================
 
         metrics = {
-            **fix_result["metrics"],
+
+            # Include structured fix metrics.
+            **fix["metrics"],
+
+            # Include patch statistics.
             **statistics,
 
             "eligible_files": len(files),
@@ -376,49 +518,37 @@ class IssueService:
 
             "indexed_chunks": len(index["chunks"]),
 
-            "initial_source_files": initial_file_count,
+            "initial_source_files": initial,
 
-            "retrieved_files": len(source_files),
+            "retrieved_files": len(sources),
 
             "additional_files_discovered": (
-                len(source_files) - initial_file_count
+                len(sources) - initial
             ),
 
-            "indexing_latency": round(
-                index["latency"],
-                4
-            ),
+            "indexing_latency": index["latency"],
 
-            "selection_latency": round(
-                selection_latency,
-                4
-            ),
+            "selection_latency": selection_latency,
 
-            "agent_tool_calls": (
-                agent_result["tool_calls"]
-            ),
+            "agent_rounds": agent["rounds"],
 
-            "agent_rounds": agent_result["rounds"],
+            "agent_tool_calls": agent["tool_calls"],
 
-            "agent_tokens": agent_result["total_tokens"],
+            "agent_tokens": agent["total_tokens"],
 
-            "agent_latency": round(
-                agent_result["latency"],
-                4
-            ),
+            "agent_latency": agent["latency"],
 
             "session_total_tokens": (
                 llm.total_tokens
-                + agent_result["total_tokens"]
+                + agent["total_tokens"]
             ),
 
-            "analysis_latency": round(
-                time.perf_counter() - start_time,
-                4
+            "analysis_latency": (
+                time.perf_counter() - start
             ),
 
-            # Do not claim functional verification
-            # because no tests are executed.
+            # Functional validation is not
+            # implemented in this phase.
             "functional_tests_executed": False,
 
             "patch_compatibility_verified": False,
@@ -426,33 +556,32 @@ class IssueService:
             "fix_verified": False
         }
 
-        # =====================================
-        # STEP 11: RETURN STRUCTURED API DATA
-        # =====================================
-
+        # Return the complete analysis result.
+        # The JobManager marks progress as 100%.
         return {
+
             "status": "completed",
 
             "repository": f"{owner}/{repo}",
 
-            "issue_number": issue_number,
+            "issue_number": number,
 
             "issue_url": issue_url,
 
-            "commit_sha": commit_sha,
+            "commit_sha": sha,
 
             "selected_files": [
                 file["path"]
-                for file in source_files
+                for file in sources
             ],
 
-            # Convert the Pydantic response into
-            # a JSON-compatible dictionary.
-            "fix": response.model_dump(mode="json"),
+            "fix": response.model_dump(
+                mode="json"
+            ),
 
             "patch": patch,
 
-            "agent": agent_result,
+            "agent": agent,
 
             "metrics": metrics,
 

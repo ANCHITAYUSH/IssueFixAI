@@ -1,42 +1,38 @@
-from typing import Any, Literal
-from pydantic import BaseModel, Field, ConfigDict
 
-# Import our existing AI-generated fix schema.
+from typing import Any, Literal
+
+from pydantic import (
+    BaseModel,
+    Field,
+    ConfigDict
+)
+
 from schemas import FixResponse
 
 
 class AnalyzeIssueRequest(BaseModel):
     """
-    Defines the expected input for the analysis API.
+    Validate incoming analysis requests.
     """
 
     # Reject unexpected request fields.
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid"
+    )
 
-    # The GitHub issue URL supplied by the user.
+    # GitHub issue URL.
     issue_url: str = Field(
-        ...,
         min_length=20,
-        max_length=500,
-        description="Public GitHub issue URL",
-        examples=[
-            "https://github.com/ANCHITAYUSH/"
-            "buggy-calculator/issues/5"
-        ]
+        max_length=500
     )
 
-    # Allow users to enable or disable the
-    # Day 5 repository investigation agent.
-    use_agent: bool = Field(
-        default=True,
-        description="Enable agentic investigation"
-    )
+    # Enable agentic investigation by default.
+    use_agent: bool = True
 
 
 class AnalyzeIssueResponse(BaseModel):
     """
-    Defines the JSON response returned after
-    completing the AI analysis.
+    Define the complete AI analysis response.
     """
 
     status: Literal["completed"] = "completed"
@@ -49,22 +45,21 @@ class AnalyzeIssueResponse(BaseModel):
 
     commit_sha: str
 
-    # Source files collected during investigation.
     selected_files: list[str]
 
-    # Structured AI-generated fix.
+    # Validated structured AI fix.
     fix: FixResponse
 
-    # Unified Git patch generated deterministically.
+    # Generated unified Git diff.
     patch: str
 
-    # Agent investigation details.
+    # Agent execution information.
     agent: dict[str, Any]
 
-    # Performance and token usage metrics.
+    # AI performance metrics.
     metrics: dict[str, Any]
 
-    # Testing is disabled in this API version.
+    # Do not claim functional verification.
     functional_tests_executed: bool = False
 
     fix_verified: bool = False
@@ -72,7 +67,7 @@ class AnalyzeIssueResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     """
-    Basic API health-check response.
+    Define the application health response.
     """
 
     status: str

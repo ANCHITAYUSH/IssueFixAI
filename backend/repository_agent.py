@@ -1,16 +1,16 @@
+
 import time
 
-from google import genai
 from google.genai import types
-from google.genai import errors
 
 from config import (
-    GEMINI_API_KEY,
     GEMINI_MODEL,
     MAX_AGENT_ROUNDS,
     MAX_AGENT_TOOL_CALLS,
     MAX_AGENT_OUTPUT_TOKENS
 )
+
+from llm_client import LLMClient
 
 from prompts import (
     REPOSITORY_AGENT_SYSTEM,
@@ -22,13 +22,12 @@ class RepositoryAgent:
 
     def __init__(self, tool_registry):
 
-        # Initialize the Gemini API client.
-        self.client = genai.Client(
-            api_key=GEMINI_API_KEY
-        )
-
-        # Store the controlled tool registry.
+        # Store the available repository tools.
         self.registry = tool_registry
+
+        # Reuse the shared LLM implementation.
+        # This provides timeout and retry handling.
+        self.llm = LLMClient()
 
     def investigate(
         self,
@@ -38,40 +37,21 @@ class RepositoryAgent:
         repository_context
     ):
         """
-        Investigate a GitHub issue using a bounded
-        manual function-calling loop.
+        Allow Gemini to investigate repository files
+        through controlled function calling.
         """
 
-        start_time = time.perf_counter()
+        start = time.perf_counter()
 
-        # Track investigation activity.
-        rounds = 0
-        tool_calls = 0
-        total_tokens = 0
-
-        # Store tool execution metadata.
-        # Do not duplicate full source code in logs.
-        tool_history = []
-
-        # Track how the investigation terminated.
-        termination_reason = "round_limit"
-
-        # Default summary if the model does not
-        # return a final natural-language response.
-        summary = ""
-
-        # Construct the initial user message.
+        # Build the initial investigation prompt.
         prompt = build_agent_prompt(
-            issue=issue,
-            comments=comments,
-            initial_source_files=initial_source_files,
-            repository_context=repository_context
+            issue,
+            comments,
+            initial_source_files,
+            repository_context
         )
 
-        # Maintain the complete conversation state.
-        #
-        # Tool calls and tool results must remain
-        # available to Gemini across iterations.
+        # Initialize conversation history.
         history = [
             types.Content(
                 role="user",
@@ -83,7 +63,7 @@ class RepositoryAgent:
             )
         ]
 
-        # Configure Gemini for manual tool calling.
+        # Configure manual function calling.
         config = types.GenerateContentConfig(
 
             system_instruction=(
@@ -96,19 +76,20 @@ class RepositoryAgent:
                 MAX_AGENT_OUTPUT_TOKENS
             ),
 
+            # Provide the registered tools.
             tools=self.registry.get_declarations(),
 
-            # Disable SDK-managed tool execution.
-            # Our registry will execute every tool.
+            # Disable automatic tool execution.
             automatic_function_calling=(
                 types.AutomaticFunctionCallingConfig(
                     disable=True
                 )
             ),
 
-            # Allow Gemini to decide whether a tool
-            # is required or a final answer is enough.
+            # Allow Gemini to decide whether
+            # it needs to call a tool.
             tool_config=types.ToolConfig(
+
                 function_calling_config=(
                     types.FunctionCallingConfig(
                         mode="AUTO"
@@ -117,68 +98,66 @@ class RepositoryAgent:
             )
         )
 
-        # =========================================
-        # BOUNDED AGENT LOOP
-        # =========================================
+        # Initialize execution metrics.
+        rounds = 0
+        calls = 0
+        tokens = 0
 
-        for round_number in range(
+        tool_history = []
+        summary = ""
+
+        reason = "round_limit"
+
+        # Limit the number of investigation rounds.
+        for rounds in range(
             1,
             MAX_AGENT_ROUNDS + 1
         ):
 
-            # Stop if the tool budget is exhausted.
-            if tool_calls >= MAX_AGENT_TOOL_CALLS:
+            # Stop when the tool budget is exhausted.
+            if calls >= MAX_AGENT_TOOL_CALLS:
 
-                termination_reason = "tool_limit"
+                reason = "tool_limit"
+                rounds -= 1
 
                 break
-
-            rounds = round_number
 
             print(
                 f"\nAgent round "
-                f"{round_number}/{MAX_AGENT_ROUNDS}"
+                f"{rounds}/{MAX_AGENT_ROUNDS}: "
+                f"sending request",
+                flush=True
             )
 
-            try:
+            print(
+                f"History messages: {len(history)}",
+                flush=True
+            )
 
-                # Ask Gemini to determine the next
-                # action using the current history.
-                response = (
-                    self.client.models.generate_content(
-                        model=GEMINI_MODEL,
-                        contents=history,
-                        config=config
-                    )
-                )
+            # Execute through our shared LLM client.
+            # Keep the same model throughout the
+            # function-calling conversation.
+            response, _ = self.llm.generate_with_retry(
+                prompt=history,
+                config=config,
+                models=[GEMINI_MODEL]
+            )
 
-            except errors.APIError as error:
-
-                # Preserve collected evidence if
-                # Gemini becomes temporarily unavailable.
-                termination_reason = "api_error"
-
-                print(
-                    "Agent investigation stopped "
-                    f"because of an API error: "
-                    f"{getattr(error, 'code', 'unknown')}"
-                )
-
-                break
-
-            # Record provider-reported token usage.
+            # Collect token usage.
             usage = response.usage_metadata
 
-            if usage:
+            tokens += (
+                (usage.total_token_count or 0)
+                if usage else 0
+            )
 
-                total_tokens += (
-                    usage.total_token_count or 0
-                )
+            # Check whether Gemini returned content.
+            if (
+                not response.candidates
+                or not response.candidates[0].content
+            ):
 
-            # Stop safely if no candidate was returned.
-            if not response.candidates:
-
-                termination_reason = "empty_response"
+                reason = "empty_response"
 
                 break
 
@@ -186,127 +165,101 @@ class RepositoryAgent:
 
             model_content = candidate.content
 
-            if (
-                model_content is None
-                or not model_content.parts
-            ):
-
-                termination_reason = "empty_response"
-
-                break
-
-            # Preserve the complete model content.
-            #
-            # This is important for models that
-            # attach thought signatures or metadata
-            # to function-call response parts.
+            # IMPORTANT:
+            # Preserve the complete model response,
+            # including thought signatures.
             history.append(model_content)
 
-            # Extract requested function calls
-            # from the model response.
+            parts = model_content.parts or []
+
+            # Extract requested function calls.
             requested_calls = [
                 part.function_call
-                for part in model_content.parts
-                if part.function_call is not None
+                for part in parts
+                if part.function_call
             ]
 
-            # If no tools are requested, Gemini
-            # has returned a final response.
+            # No tool calls means the model may
+            # have finished its investigation.
             if not requested_calls:
 
                 summary = "\n".join(
                     part.text
-                    for part in model_content.parts
-                    if (
-                        part.text
-                        and not getattr(
-                            part,
-                            "thought",
-                            False
-                        )
-                    )
+                    for part in parts
+                    if part.text and not part.thought
                 )
 
-                # Distinguish a completed response
-                # from a truncated model response.
-                finish_reason = str(
+                if str(
                     candidate.finish_reason
-                )
+                ).endswith("MAX_TOKENS"):
 
-                if "MAX_TOKENS" in finish_reason:
+                    reason = "output_token_limit"
 
-                    termination_reason = (
-                        "output_token_limit"
-                    )
+                elif summary:
 
-                elif summary.strip():
-
-                    termination_reason = "completed"
+                    reason = "completed"
 
                 else:
 
-                    termination_reason = (
-                        "empty_response"
-                    )
+                    reason = "empty_response"
 
                 break
 
-            # Gemini may request multiple functions
-            # in the same model response.
+            # Store responses for all requested tools.
             function_response_parts = []
 
             for call in requested_calls:
 
                 name = call.name or ""
 
-                arguments = dict(
-                    call.args or {}
+                print(
+                    f"Requested tool: {name}",
+                    flush=True
                 )
 
-                print(f"Requested tool: {name}")
-
-                # Enforce the tool budget even when
-                # multiple tools are requested together.
-                if (
-                    tool_calls
-                    >= MAX_AGENT_TOOL_CALLS
-                ):
+                # Enforce the maximum tool-call budget.
+                if calls >= MAX_AGENT_TOOL_CALLS:
 
                     result = {
                         "ok": False,
                         "error": "Tool budget exhausted"
                     }
 
-                    termination_reason = "tool_limit"
+                    reason = "tool_limit"
 
                 else:
 
-                    # Count every attempted execution,
-                    # including rejected tool requests.
-                    tool_calls += 1
+                    # Count attempted tool executions.
+                    calls += 1
 
-                    # Validate and execute the tool.
+                    # Execute only registered tools.
                     result = self.registry.execute(
-                        name=name,
-                        arguments=arguments
+                        name,
+                        dict(call.args or {})
                     )
 
-                    # Store minimal audit information.
+                    # Record tool execution metadata.
                     tool_history.append({
-                        "round": round_number,
+                        "round": rounds,
                         "tool": name,
-                        "success": result["ok"]
+                        "success": bool(
+                            result.get("ok")
+                        )
                     })
 
-                    print(
-                        "Tool status:",
-                        "success"
-                        if result["ok"]
-                        else "failed"
-                    )
+                status = (
+                    "success"
+                    if result.get("ok")
+                    else "failed"
+                )
 
-                # Convert the Python result into a
-                # Gemini function response.
+                print(
+                    f"Tool status: {status}",
+                    flush=True
+                )
+
+                # Convert the result into a Gemini
+                # function-response message.
                 response_part = (
                     types.Part.from_function_response(
                         name=name,
@@ -314,26 +267,20 @@ class RepositoryAgent:
                     )
                 )
 
-                # Preserve the function-call identifier
-                # when the provider supplies one.
-                call_id = getattr(
-                    call,
-                    "id",
-                    None
-                )
-
-                if call_id is not None:
+                # Preserve the function-call ID
+                # when supplied by the model.
+                if call.id is not None:
 
                     response_part.function_response.id = (
-                        call_id
+                        call.id
                     )
 
                 function_response_parts.append(
                     response_part
                 )
 
-            # Return tool results to Gemini as a
-            # new conversation message.
+            # Send tool results back to Gemini
+            # during the next investigation round.
             history.append(
                 types.Content(
                     role="user",
@@ -341,32 +288,31 @@ class RepositoryAgent:
                 )
             )
 
-        # If no final summary was produced, explain
-        # why the investigation stopped.
-        if not summary.strip():
+            # Stop if the tool budget was reached.
+            if calls >= MAX_AGENT_TOOL_CALLS:
+
+                reason = "tool_limit"
+
+                break
+
+        # Provide a summary even when the agent
+        # stops because of an execution limit.
+        if not summary:
 
             summary = (
-                "Investigation ended with status: "
-                f"{termination_reason}. "
-                "Collected source files remain "
-                "available for fix generation."
+                f"Investigation ended: {reason}. "
+                f"Use collected source evidence only."
             )
 
-        # Return investigation metadata.
+        latency = time.perf_counter() - start
+
+        # Return the investigation result and metrics.
         return {
             "summary": summary,
-
-            "termination_reason": termination_reason,
-
+            "termination_reason": reason,
             "rounds": rounds,
-
-            "tool_calls": tool_calls,
-
+            "tool_calls": calls,
             "tool_history": tool_history,
-
-            "total_tokens": total_tokens,
-
-            "latency": (
-                time.perf_counter() - start_time
-            )
+            "total_tokens": tokens,
+            "latency": latency
         }
