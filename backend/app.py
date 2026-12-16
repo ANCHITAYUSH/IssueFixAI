@@ -1,3 +1,4 @@
+import os
 
 import asyncio
 
@@ -148,34 +149,28 @@ register_exception_handlers(app)
 # CORS CONFIGURATION
 # ==========================================
 
+# Read permitted frontend URLs from environment variables.
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+
+# Allow requests from configured frontend applications.
 app.add_middleware(
-
     CORSMiddleware,
-
-    allow_origins=[
-
-        "http://localhost:5173",
-
-        "http://127.0.0.1:5173"
-    ],
-
+    allow_origins=allowed_origins,
     allow_credentials=False,
-
-    allow_methods=[
-        "GET",
-        "POST"
-    ],
-
-    allow_headers=[
-        "Content-Type"
-    ],
-
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
     expose_headers=[
         "Retry-After",
-        "Content-Disposition"
-    ]
+        "Content-Disposition",
+    ],
 )
-
 
 # ==========================================
 # GENERAL ENDPOINTS

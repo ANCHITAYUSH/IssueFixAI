@@ -1,0 +1,29 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# API framework
+fastapi
+uvicorn
+
+# Configuration and validation
+python-dotenv
+pydantic>=2,<3
+
+# HTTP clients
+requests
+httpx
+
+# Gemini integration
+google-genai
+
+# Existing provider adapter dependency
+openai
+
+# Semantic search and embeddings
+torch
+sentence-transformers
+numpy
+
+# PostgreSQL and migrations
+sqlalchemy>=2,<3
+psycopg[binary]
+alembic
