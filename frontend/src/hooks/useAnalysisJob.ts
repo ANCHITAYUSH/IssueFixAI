@@ -8,6 +8,7 @@ import {
 import {
   useMutation,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 
 import {
@@ -63,6 +64,9 @@ function isJobSnapshot(
 }
 
 export function useAnalysisJob() {
+
+  const queryClient = useQueryClient();
+  
   const [job, setJob] =
     useState<AnalysisJob | null>(null);
 
@@ -187,18 +191,29 @@ export function useAnalysisJob() {
       if (isTerminalJob(snapshot)) {
         closeStream();
         setConnection("closed");
+        // Refresh history when a job finishes or fails.
+        void queryClient.invalidateQueries({
+          queryKey: ["hunt-history"],
+        });
       }
     },
-    [closeStream]
+    [closeStream, queryClient]
   );
 
-  // TanStack Query mutation for job creation.
   const createMutation = useMutation({
+
     mutationFn: createJob,
 
-    // Never automatically retry a POST request.
-    // The original request may already have created a job.
     retry: false,
+
+    // Refresh cached history after a job is created.
+    onSuccess: () => {
+
+      void queryClient.invalidateQueries({
+        queryKey: ["hunt-history"],
+      });
+
+    },
   });
 
   // Launch a new mission.
