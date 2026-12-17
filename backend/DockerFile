@@ -1,0 +1,56 @@
+
+# Use Python 3.12, matching our development environment.
+FROM python:3.12-slim
+
+# Configure Python runtime.
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PIP_NO_CACHE_DIR=1
+
+# Limit ML inference threads.
+ENV OMP_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV TOKENIZERS_PARALLELISM=false
+
+# Store embedding model inside the container.
+ENV HF_HOME=/opt/huggingface
+
+WORKDIR /app
+
+# Install Linux runtime dependencies.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    ca-certificates libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy dependencies for layer caching.
+COPY requirements.txt .
+
+RUN python -m pip install --upgrade pip
+
+# Install CPU-only PyTorch.
+# No GPU or CUDA dependencies are required.
+RUN python -m pip install torch \
+    --index-url https://download.pytorch.org/whl/cpu
+
+# Install remaining backend dependencies.
+RUN python -m pip install -r requirements.txt && \
+    python -m pip check
+
+# Download our embedding model during the build.
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')"
+
+# Create a non-root runtime user.
+RUN useradd --create-home --uid 10001 appuser && \
+    chown -R appuser:appuser /app /opt/huggingface
+
+# Copy backend source code.
+COPY --chown=appuser:appuser . .
+
+USER appuser
+
+EXPOSE 8080
+
+# Cloud Run supplies the PORT environment variable.
+# Use one worker to prevent duplicate model loading.
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1"]
